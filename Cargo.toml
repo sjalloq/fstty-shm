@@ -1,0 +1,19 @@
+[package]
+name = "fstty-shm"
+version = "0.1.0"
+description = "SHM waveform dump reader"
+license = "BSD-3-Clause"
+readme = "README.md"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+exclude = ["reference/"]
+
+[lib]
+name = "fstty_shm"
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+debug = 1
