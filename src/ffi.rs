@@ -66,6 +66,13 @@ unsafe extern "C" {
         cap: usize,
     ) -> c_int;
     pub fn shm_describe(handle: u64, out: *mut ShmVar, err: *mut c_char, cap: usize) -> c_int;
+    pub fn shm_members(
+        handle: u64,
+        f: WalkFn,
+        ctx: *mut c_void,
+        err: *mut c_char,
+        cap: usize,
+    ) -> c_int;
     pub fn shm_identity(handle: u64, key: *mut u64, err: *mut c_char, cap: usize) -> c_int;
     pub fn shm_cursor_open(
         var: *const ShmVar,

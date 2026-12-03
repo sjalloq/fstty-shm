@@ -609,6 +609,18 @@ int shm_walk(const char *const *components, size_t count, shm_walk_fn fn, void *
     return rc < 0 ? rc : SHM_OK;
 }
 
+int shm_members(uint64_t handle, shm_walk_fn fn, void *ctx, char *err, size_t cap) {
+    if (!session) return fail(err, cap, SHM_E_SDK, "no open session");
+    Names names = {0};
+    Tree t = {fn, ctx, NULL};
+    Walk w = {NULL, tree_visit, &t, &names, err, cap};
+    t.walk = &w;
+    /* The two enumerations ondas runs on a composite variable. */
+    int rc = walk(&w, (SstHandle)handle, NO_NAME);
+    free(names.buf);
+    return rc < 0 ? rc : SHM_OK;
+}
+
 int shm_describe(uint64_t handle, shm_var *out, char *err, size_t cap) {
     if (!session) return fail(err, cap, SHM_E_SDK, "no open session");
     return describe(handle, out, err, cap);
