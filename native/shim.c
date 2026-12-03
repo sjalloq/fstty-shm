@@ -36,6 +36,7 @@ enum {
     P_LOAD = 0x12f,          /* load a variable's history */
     P_CURRENT_TIME = 0x136,  /* cursor: time of the current record */
     P_UNLOAD = 0x13f, /* releases what P_LOAD loaded */
+    P_IDENTITY = 0x13d,      /* variable: the history it shows; ondas keys aliases by it */
     P_NEXT_TIME = 0x146,     /* cursor: time of the next record */
     P_DEFINITION = 0x14e,    /* scope: definition object */
     P_VALUE_TEXT = 0x15a, /* cursor: value text (one char per bit for bit types) */
@@ -80,6 +81,9 @@ static struct {
     SstHandle (*iterate)(int, SstHandle);
     SstHandle (*scan)(SstHandle);
     void (*del)(SstHandle);
+    /* Optional: NULL in a library without it. ondas builds without alias
+     * identity for those. */
+    SstHandle (*get_xref)(int, SstHandle);
 } S;
 static SstHandle session; /* 0 when no session is open */
 
@@ -141,6 +145,8 @@ static int load_library(char *err, size_t cap) {
     BIND(scan, "da_scan");
     BIND(del, "da_delete");
 #undef BIND
+    sym = dlsym(handle, "da_get_xref");
+    memcpy(&S.get_xref, &sym, sizeof sym);
     if (missing) {
         dlclose(handle);
         return fail(err, cap, SHM_E_LIBRARY, "%s does not export %s", path, missing);
@@ -606,6 +612,13 @@ int shm_walk(const char *const *components, size_t count, shm_walk_fn fn, void *
 int shm_describe(uint64_t handle, shm_var *out, char *err, size_t cap) {
     if (!session) return fail(err, cap, SHM_E_SDK, "no open session");
     return describe(handle, out, err, cap);
+}
+
+int shm_identity(uint64_t handle, uint64_t *key, char *err, size_t cap) {
+    *key = 0;
+    if (!session) return fail(err, cap, SHM_E_SDK, "no open session");
+    if (S.get_xref) *key = (uint64_t)S.get_xref(P_IDENTITY, (SstHandle)handle);
+    return SHM_OK;
 }
 
 /* ---- Values ------------------------------------------------------------- */

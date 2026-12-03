@@ -315,6 +315,22 @@ impl<'a> WalkVar<'a> {
         Ok(Handle::from_raw(&self.raw()?, self.session.generation))
     }
 
+    /// The identity of the history this variable shows. Variables that
+    /// show one signal, such as the two sides of a port, have the same
+    /// identity, so each signal need be read only once. `None` when the
+    /// library does not say, and then every variable has to be taken as a
+    /// signal of its own. An identity is good only within the session.
+    pub fn identity(&self) -> Result<Option<std::num::NonZeroU64>> {
+        let (mut key, mut err) = (0u64, ErrBuf::new());
+        // SAFETY: the out pointers are valid, and the handle is one this
+        // session's walk supplied.
+        let status = unsafe { ffi::shm_identity(self.handle, &mut key, err.ptr(), ERROR_CAP) };
+        if status != ffi::OK {
+            return Err(err.error(status));
+        }
+        Ok(std::num::NonZeroU64::new(key))
+    }
+
     fn raw(&self) -> Result<ffi::ShmVar> {
         if let Some(raw) = self.raw.get() {
             return Ok(raw);

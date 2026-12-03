@@ -63,6 +63,14 @@ int shm_walk(const char *const *components, size_t count, shm_walk_fn fn, void *
 /* Declaration info of the variable `handle` (from shm_walk). */
 int shm_describe(uint64_t handle, shm_var *out, char *err, size_t cap);
 
+/* The identity of the history that the variable `handle` (from shm_walk)
+ * shows. Variables that show one signal, such as the two sides of a port,
+ * have the same identity, so a caller can read the signal once. *key is 0
+ * when the library does not say: it has no call for it, or gives none for
+ * this variable. Then every variable has to be taken as a signal of its
+ * own. */
+int shm_identity(uint64_t handle, uint64_t *key, char *err, size_t cap);
+
 /* A value cursor over one variable, from the last record at or before `from`
  * (its tick may be < from) through `to`. */
 typedef struct shm_cursor shm_cursor;
