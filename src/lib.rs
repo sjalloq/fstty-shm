@@ -315,6 +315,31 @@ impl<'a> WalkVar<'a> {
         Ok(Handle::from_raw(&self.raw()?, self.session.generation))
     }
 
+    /// Walks what the library lists inside this variable, as
+    /// [`Session::walk`] walks a scope: the members of a variable that is
+    /// made of others, such as a structure. Each member comes as a `Var`
+    /// with its own name, and can be described and read like any other.
+    /// A variable with nothing inside gives no event.
+    pub fn members(&self, mut visit: impl FnMut(WalkEvent<'_>) -> WalkControl) -> Result<()> {
+        self.session.walk_with("", Some(self.handle), &mut visit)
+    }
+
+    /// The identity of the history this variable shows. Variables that
+    /// show one signal, such as the two sides of a port, have the same
+    /// identity, so each signal need be read only once. `None` when the
+    /// library does not say, and then every variable has to be taken as a
+    /// signal of its own. An identity is good only within the session.
+    pub fn identity(&self) -> Result<Option<std::num::NonZeroU64>> {
+        let (mut key, mut err) = (0u64, ErrBuf::new());
+        // SAFETY: the out pointers are valid, and the handle is one this
+        // session's walk supplied.
+        let status = unsafe { ffi::shm_identity(self.handle, &mut key, err.ptr(), ERROR_CAP) };
+        if status != ffi::OK {
+            return Err(err.error(status));
+        }
+        Ok(std::num::NonZeroU64::new(key))
+    }
+
     fn raw(&self) -> Result<ffi::ShmVar> {
         if let Some(raw) = self.raw.get() {
             return Ok(raw);
@@ -533,7 +558,7 @@ impl Session {
         scope: &str,
         mut visit: impl FnMut(WalkEvent<'_>) -> WalkControl,
     ) -> Result<()> {
-        self.walk_with(scope, &mut visit)
+        self.walk_with(scope, None, &mut visit)
     }
 
     /// Runs `shm_walk` with `visitor`.
@@ -541,9 +566,13 @@ impl Session {
     /// The callbacks cross the C boundary, so a panic in the visitor is
     /// caught there. The walk is stopped and the panic is resumed once
     /// `shm_walk` has returned.
+    ///
+    /// With `inside` it walks what the library lists inside that variable
+    /// instead, and `scope` is not used.
     fn walk_with(
         &self,
         scope: &str,
+        inside: Option<u64>,
         visitor: &mut dyn FnMut(WalkEvent<'_>) -> WalkControl,
     ) -> Result<()> {
         let components = parse(scope)?;
@@ -608,15 +637,24 @@ impl Session {
         // SAFETY: the pointers outlive the call and the callbacks match the shim
         // types.
         let status = unsafe {
-            ffi::shm_walk(
-                pointers.as_ptr(),
-                pointers.len(),
-                on_event,
-                &mut ctx as *mut Ctx as *mut c_void,
-                &mut failed_at,
-                err.ptr(),
-                ERROR_CAP,
-            )
+            match inside {
+                Some(handle) => ffi::shm_members(
+                    handle,
+                    on_event,
+                    &mut ctx as *mut Ctx as *mut c_void,
+                    err.ptr(),
+                    ERROR_CAP,
+                ),
+                None => ffi::shm_walk(
+                    pointers.as_ptr(),
+                    pointers.len(),
+                    on_event,
+                    &mut ctx as *mut Ctx as *mut c_void,
+                    &mut failed_at,
+                    err.ptr(),
+                    ERROR_CAP,
+                ),
+            }
         };
         if let Some(panic) = ctx.panic {
             resume_unwind(panic);

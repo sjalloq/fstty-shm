@@ -45,6 +45,12 @@ int shm_open(const char *path, char *err, size_t cap);
 int shm_close(char *err, size_t cap);
 int shm_meta(uint64_t *first, uint64_t *last, int32_t *exponent, char *err, size_t cap);
 
+/* A variable whose value cannot be read as one, but which the library
+ * lists other variables inside, is a scope to the walk below: ENTER with
+ * its name, its members, LEAVE. A structure with its fields is one. Such a
+ * variable can be named as a component of a path too. A variable the
+ * library lists twice in a scope is given once. */
+
 /* Walks the subtree of the scope named by `components` (count 0: the whole
  * dump) in one descent: ENTER(name) for a child scope, its contents, then
  * LEAVE (name NULL); VAR(name, handle) for a variable.
@@ -62,6 +68,21 @@ int shm_walk(const char *const *components, size_t count, shm_walk_fn fn, void *
 
 /* Declaration info of the variable `handle` (from shm_walk). */
 int shm_describe(uint64_t handle, shm_var *out, char *err, size_t cap);
+
+/* Walks what the library lists inside the variable `handle` (from
+ * shm_walk), with the events and replies of shm_walk. ondas lists the
+ * members of a composite variable (type kind 8) this way and names each
+ * `variable[member]`; the names passed to `fn` here are the members' own.
+ * A variable with nothing inside gives no event. */
+int shm_members(uint64_t handle, shm_walk_fn fn, void *ctx, char *err, size_t cap);
+
+/* The identity of the history that the variable `handle` (from shm_walk)
+ * shows. Variables that show one signal, such as the two sides of a port,
+ * have the same identity, so a caller can read the signal once. *key is 0
+ * when the library does not say: it has no call for it, or gives none for
+ * this variable. Then every variable has to be taken as a signal of its
+ * own. */
+int shm_identity(uint64_t handle, uint64_t *key, char *err, size_t cap);
 
 /* A value cursor over one variable, from the last record at or before `from`
  * (its tick may be < from) through `to`. */
