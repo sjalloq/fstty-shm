@@ -45,6 +45,12 @@ int shm_open(const char *path, char *err, size_t cap);
 int shm_close(char *err, size_t cap);
 int shm_meta(uint64_t *first, uint64_t *last, int32_t *exponent, char *err, size_t cap);
 
+/* A variable whose value cannot be read as one, but which the library
+ * lists other variables inside, is a scope to the walk below: ENTER with
+ * its name, its members, LEAVE. A structure with its fields is one. Such a
+ * variable can be named as a component of a path too. A variable the
+ * library lists twice in a scope is given once. */
+
 /* Walks the subtree of the scope named by `components` (count 0: the whole
  * dump) in one descent: ENTER(name) for a child scope, its contents, then
  * LEAVE (name NULL); VAR(name, handle) for a variable.

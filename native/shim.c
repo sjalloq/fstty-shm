@@ -204,8 +204,66 @@ static void children_end(Children *c) {
     c->it = 0;
 }
 
-static int is_variable(SstHandle object) {
-    return S.get(P_TYPE_KIND, S.handle(P_TYPE, object)) >= 0;
+/* The type kind of a variable, or a negative number for a scope. */
+static int variable_kind(SstHandle object) {
+    return S.get(P_TYPE_KIND, S.handle(P_TYPE, object));
+}
+
+/* Whether the library lists anything inside `object`. */
+static int has_children(SstHandle object) {
+    static const int lists[] = {P_CHILD_SCOPES, P_CHILD_VARS};
+    for (size_t i = 0; i < sizeof lists / sizeof *lists; ++i) {
+        SstHandle it = S.iterate(lists[i], object);
+        if (!it) continue;
+        if (S.get(P_IS_ERROR, it) > 0) {
+            S.del(it);
+            continue;
+        }
+        /* da_scan frees an exhausted iterator itself. */
+        SstHandle first = S.scan(it);
+        if (!first) continue;
+        S.del(it);
+        if (S.get(P_IS_ERROR, first) > 0) {
+            S.del(first);
+            continue;
+        }
+        return 1;
+    }
+    return 0;
+}
+
+/* Whether a variable of type kind `kind` is one whose value cannot be read
+ * but which the library lists other variables inside: a structure with its
+ * fields, for one. Such a variable is walked as a scope, so that what is
+ * inside it can be reached and read. ondas does this for type kind 8, and
+ * names each member `variable[member]`; here any kind without a value of
+ * its own counts, and a member keeps its own name inside the scope. */
+static int is_composite(SstHandle object, int kind) {
+    if (kind == TK_EVENT || kind == TK_BITS || kind == TK_BITS_ARRAY || kind == TK_REAL ||
+        kind == TK_STRING)
+        return 0;
+    return has_children(object);
+}
+
+/* The handles of the variables one scope's first enumeration gave. */
+typedef struct { SstHandle *at; size_t len, cap; } Seen;
+
+static int seen_add(Seen *s, SstHandle h, char *err, size_t cap) {
+    if (s->len == s->cap) {
+        size_t room = s->cap ? 2 * s->cap : 8;
+        SstHandle *grown = realloc(s->at, room * sizeof *grown);
+        if (!grown) return fail(err, cap, SHM_E_SDK, "out of memory");
+        s->at = grown;
+        s->cap = room;
+    }
+    s->at[s->len++] = h;
+    return SHM_OK;
+}
+
+static int seen_has(const Seen *s, SstHandle h) {
+    for (size_t i = 0; i < s->len; ++i)
+        if (s->at[i] == h) return 1;
+    return 0;
 }
 
 /* The names of one walk, NUL terminated back to back in one growing buffer.
@@ -282,26 +340,33 @@ typedef struct {
 
 /* Visits the immediate children of `parent`. Scopes are named as ondas names
  * them. Scope arrays (kind 10) are transparent: their children are visited in
- * place. `array` is the offset of the enclosing scope array's name. Unlike
- * ondas, the members of a composite variable (type kind 8) are not visited. */
-/* REVISIT: should composite variable members be visited, as `name[member]`,
- * as ondas does? Without them those variables cannot be read. */
+ * place. `array` is the offset of the enclosing scope array's name.
+ *
+ * A variable that is made of others (see is_composite) is visited as a
+ * scope, and its members when that scope is walked.
+ *
+ * The library lists some variables in both enumerations of a scope. Such a
+ * variable is visited once, where the first enumeration gives it. */
 static int walk(Walk *w, SstHandle parent, size_t array) {
     Names *n = w->names;
     const size_t mark = n->len;
     size_t raw, name;
     Children c;
     SstHandle child;
+    Seen seen = {0};
     int rc = children_begin(&c, P_CHILD_SCOPES, parent, w->err, w->cap);
     while (!rc && !(rc = children_next(&c, &child, w->err, w->cap)) && child) {
         n->len = mark;
         if ((rc = names_add(n, text(P_NAME, child), &raw, w->err, w->cap))) break;
+        const int var_kind = variable_kind(child);
+        if (var_kind >= 0 && (rc = seen_add(&seen, child, w->err, w->cap))) break;
         /* An empty name (a VHDL top) skips the filter; scope_name names it. */
         if (w->filter && n->buf[raw] &&
             !w->filter(w->ctx, n->buf + raw, array == NO_NAME ? NULL : n->buf + array))
             continue;
-        if (is_variable(child)) {
-            rc = w->visit(w->ctx, child, n->buf + raw, 0, w->err, w->cap);
+        if (var_kind >= 0) {
+            rc = w->visit(w->ctx, child, n->buf + raw, is_composite(child, var_kind), w->err,
+                          w->cap);
             continue;
         }
         const int kind = S.get(P_SCOPE_KIND, child);
@@ -311,15 +376,21 @@ static int walk(Walk *w, SstHandle parent, size_t array) {
     }
     children_end(&c);
     n->len = mark;
-    if (rc) return rc;
+    if (rc) {
+        free(seen.at);
+        return rc;
+    }
     rc = children_begin(&c, P_CHILD_VARS, parent, w->err, w->cap);
     while (!rc && !(rc = children_next(&c, &child, w->err, w->cap)) && child) {
+        if (seen_has(&seen, child)) continue;
         n->len = mark;
         if ((rc = names_add(n, text(P_NAME, child), &raw, w->err, w->cap))) break;
         if (w->filter && !w->filter(w->ctx, n->buf + raw, NULL)) continue;
-        rc = w->visit(w->ctx, child, n->buf + raw, 0, w->err, w->cap);
+        rc = w->visit(w->ctx, child, n->buf + raw, is_composite(child, variable_kind(child)),
+                      w->err, w->cap);
     }
     children_end(&c);
+    free(seen.at);
     n->len = mark;
     return rc;
 }
@@ -575,19 +646,27 @@ typedef struct {
     shm_walk_fn fn;
     void *ctx;
     Walk *walk;
+    /* Scopes open. A walk that goes deeper than MAX_DEPTH is stopped: the
+     * library is listing something inside itself. */
+    unsigned depth;
 } Tree;
+#define MAX_DEPTH 1000u
 
 /* Reports a child, and descends into a scope in place: one enumeration per
  * scope, and the child's handle is passed down, never looked up again. */
 static int tree_visit(void *ctx, SstHandle object, const char *name, int is_scope, char *err,
                       size_t cap) {
-    (void)err, (void)cap;
     Tree *t = ctx;
     if (!is_scope) return t->fn(t->ctx, SHM_EVENT_VAR, name, object) == SHM_WALK_STOP;
     const int control = t->fn(t->ctx, SHM_EVENT_ENTER, name, 0);
     if (control == SHM_WALK_STOP) return 1;
     if (control != SHM_WALK_SKIP) {
+        if (t->depth >= MAX_DEPTH)
+            return fail(err, cap, SHM_E_SDK, "the hierarchy is more than %u scopes deep at '%s'",
+                        MAX_DEPTH, name ? name : "");
+        ++t->depth;
         int rc = walk(t->walk, object, NO_NAME);
+        --t->depth;
         if (rc) return rc;
     }
     return t->fn(t->ctx, SHM_EVENT_LEAVE, NULL, 0) == SHM_WALK_STOP;
@@ -600,7 +679,7 @@ int shm_walk(const char *const *components, size_t count, shm_walk_fn fn, void *
     SstHandle scope;
     int rc = find_scope(&names, components, count, &scope, failed_at, err, cap);
     if (!rc) {
-        Tree t = {fn, ctx, NULL};
+        Tree t = {fn, ctx, NULL, 0};
         Walk w = {NULL, tree_visit, &t, &names, err, cap};
         t.walk = &w;
         rc = walk(&w, scope, NO_NAME);
@@ -612,7 +691,7 @@ int shm_walk(const char *const *components, size_t count, shm_walk_fn fn, void *
 int shm_members(uint64_t handle, shm_walk_fn fn, void *ctx, char *err, size_t cap) {
     if (!session) return fail(err, cap, SHM_E_SDK, "no open session");
     Names names = {0};
-    Tree t = {fn, ctx, NULL};
+    Tree t = {fn, ctx, NULL, 0};
     Walk w = {NULL, tree_visit, &t, &names, err, cap};
     t.walk = &w;
     /* The two enumerations ondas runs on a composite variable. */
