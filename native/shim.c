@@ -60,6 +60,9 @@ enum {
     P_TYPE_WIDTH = 0x3d4,    /* type: width in bits */
 };
 enum { TK_EVENT = 1, TK_BITS = 2, TK_BITS_ARRAY = 4, TK_REAL = 5, TK_STRING = 7 };
+/* Seen on dumps, not in ondas: an assertion has type kind 3. The library
+ * lists counters inside it (checks, finishes, failures, disables). */
+enum { TK_ASSERTION = 3 };
 enum { SCOPE_ARCHITECTURE = 3, SCOPE_ARRAY = 10 };
 enum { LANG_VHDL = 7 };
 enum { STATE_EVENT_SKIP = 1, STATE_EVENT = 2 };
@@ -242,6 +245,9 @@ static int is_composite(SstHandle object, int kind) {
     if (kind == TK_EVENT || kind == TK_BITS || kind == TK_BITS_ARRAY || kind == TK_REAL ||
         kind == TK_STRING)
         return 0;
+    /* An assertion's counters are not signals of the design. It stays a
+     * variable that cannot be read. */
+    if (kind == TK_ASSERTION) return 0;
     return has_children(object);
 }
 
